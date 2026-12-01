@@ -1,0 +1,56 @@
+name: Build LinkLocke Emerald fix
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download official source
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/hyoukacreativestudio/linklocke-releases/releases/download/v0.30.1/LinkLocke-src-0.30.1.zip" -OutFile src.zip
+          Expand-Archive src.zip -DestinationPath .
+      - name: Apply champion fix
+        shell: pwsh
+        working-directory: LinkLocke-src-0.30.1
+        run: |
+          $p = "crates/rules/src/firered.rs"
+          $s = [IO.File]::ReadAllText("$PWD/$p")
+          function Sub($old, $new) {
+            $i = $script:s.IndexOf($old)
+            if ($i -lt 0) { throw "not found: $old" }
+            $script:s = $script:s.Remove($i, $old.Length).Insert($i, $new)
+          }
+          Sub "    last_badges: Option<u8>," "    last_badges: Option<u8>,`n    clear_frames: u8,"
+          Sub "            last_badges: None," "            last_badges: None,`n            clear_frames: 0,"
+          Sub "        self.last_badges = None;" "        self.last_badges = None;`n        self.clear_frames = 0;"
+          Sub "        if clear && run.status == RunStatus::Active {" "        self.clear_frames = if clear { self.clear_frames.saturating_add(1) } else { 0 };`n        if self.clear_frames >= 60 && run.status == RunStatus::Active {"
+          [IO.File]::WriteAllText("$PWD/$p", $s)
+      - name: Build
+        shell: pwsh
+        working-directory: LinkLocke-src-0.30.1
+        run: |
+          npm install -g pnpm
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { throw "pnpm install failed" }
+          '{ "bundle": { "resources": null } }' | Set-Content no-resources.json -Encoding ascii
+          $config = (Resolve-Path no-resources.json).Path
+          cd apps/desktop
+          pnpm tauri build --no-bundle --config $config
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+      - name: Add the official app files
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/hyoukacreativestudio/linklocke-releases/releases/download/v0.30.1/LinkLocke-portable-0.30.1.zip" -OutFile portable.zip
+          Expand-Archive portable.zip -DestinationPath out
+          $app = "out/LinkLocke-portable-0.30.1"
+          if (-not (Test-Path "$app/LinkLocke.exe")) { throw "portable package layout not as expected" }
+          Copy-Item "LinkLocke-src-0.30.1/target/release/linklocke.exe" "$app/LinkLocke.exe" -Force
+          Copy-Item "LinkLocke-src-0.30.1/crates/rules/src/firered.rs" "$app/CHANGED-firered.rs"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linklocke-emerald-fix
+          path: out/LinkLocke-portable-0.30.1
+          if-no-files-found: error
